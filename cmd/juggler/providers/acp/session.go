@@ -53,8 +53,11 @@ type newSessionParams struct {
 	MCPServers []any  `json:"mcpServers"`
 }
 
+// newSessionResult keeps configOptions raw so that a list the turn path does
+// not read can never fail its decode.
 type newSessionResult struct {
-	SessionID string `json:"sessionId"`
+	SessionID     string          `json:"sessionId"`
+	ConfigOptions json.RawMessage `json:"configOptions,omitempty"`
 }
 
 // --- session/set_config_option ----------------------------------------------
@@ -93,41 +96,10 @@ type cancelParams struct {
 // session id. The client capabilities decline fs + terminal (MVP
 // self-contained agent).
 func (t *threadSession) handshake(ctx context.Context, tr *transport, options map[string]string) (string, error) {
-	initRaw, err := tr.call(ctx, "initialize", initializeParams{
-		ProtocolVersion: acpProtocolVersion,
-		ClientCapabilities: clientCapabilities{
-			FS:       fsCapability{ReadTextFile: false, WriteTextFile: false},
-			Terminal: false,
-		},
-	})
+	ns, err := startSession(ctx, tr, t.conversation.client.workingDir)
 	if err != nil {
-		return "", fmt.Errorf("acp initialize: %w", err)
+		return "", err
 	}
-	var initRes initializeResult
-	if err := json.Unmarshal(initRaw, &initRes); err != nil {
-		return "", fmt.Errorf("acp initialize: decode result: %w", err)
-	}
-	if initRes.ProtocolVersion != acpProtocolVersion {
-		// Not fatal — most disagreements are backward-compatible — but worth a
-		// breadcrumb since the spec is in flux.
-		jlog.Info("[acp] agent negotiated protocol version %d (client uses %d)", initRes.ProtocolVersion, acpProtocolVersion)
-	}
-
-	newRaw, err := tr.call(ctx, "session/new", newSessionParams{
-		Cwd:        t.conversation.client.workingDir,
-		MCPServers: []any{},
-	})
-	if err != nil {
-		return "", fmt.Errorf("acp session/new: %w", err)
-	}
-	var ns newSessionResult
-	if err := json.Unmarshal(newRaw, &ns); err != nil {
-		return "", fmt.Errorf("acp session/new: decode result: %w", err)
-	}
-	if ns.SessionID == "" {
-		return "", errors.New("acp session/new: empty sessionId")
-	}
-
 	for _, id := range slices.Sorted(maps.Keys(options)) {
 		if _, err := tr.call(ctx, "session/set_config_option", setConfigOptionParams{
 			SessionID: ns.SessionID,
@@ -138,4 +110,44 @@ func (t *threadSession) handshake(ctx context.Context, tr *transport, options ma
 		}
 	}
 	return ns.SessionID, nil
+}
+
+// startSession runs initialize + session/new with cwd as the session's working
+// directory, and returns the new session.
+func startSession(ctx context.Context, tr *transport, cwd string) (newSessionResult, error) {
+	initRaw, err := tr.call(ctx, "initialize", initializeParams{
+		ProtocolVersion: acpProtocolVersion,
+		ClientCapabilities: clientCapabilities{
+			FS:       fsCapability{ReadTextFile: false, WriteTextFile: false},
+			Terminal: false,
+		},
+	})
+	if err != nil {
+		return newSessionResult{}, fmt.Errorf("acp initialize: %w", err)
+	}
+	var initRes initializeResult
+	if err := json.Unmarshal(initRaw, &initRes); err != nil {
+		return newSessionResult{}, fmt.Errorf("acp initialize: decode result: %w", err)
+	}
+	if initRes.ProtocolVersion != acpProtocolVersion {
+		// Not fatal — most disagreements are backward-compatible — but worth a
+		// breadcrumb since the spec is in flux.
+		jlog.Info("[acp] agent negotiated protocol version %d (client uses %d)", initRes.ProtocolVersion, acpProtocolVersion)
+	}
+
+	newRaw, err := tr.call(ctx, "session/new", newSessionParams{
+		Cwd:        cwd,
+		MCPServers: []any{},
+	})
+	if err != nil {
+		return newSessionResult{}, fmt.Errorf("acp session/new: %w", err)
+	}
+	var ns newSessionResult
+	if err := json.Unmarshal(newRaw, &ns); err != nil {
+		return newSessionResult{}, fmt.Errorf("acp session/new: decode result: %w", err)
+	}
+	if ns.SessionID == "" {
+		return newSessionResult{}, errors.New("acp session/new: empty sessionId")
+	}
+	return ns, nil
 }
