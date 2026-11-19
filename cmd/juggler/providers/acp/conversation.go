@@ -309,7 +309,7 @@ func (t *threadSession) ensureSession(ctx context.Context) (*session, error) {
 	tr := newTransport(proc.stdin, proc.stdout, proc.kill, proc.reap)
 	tr.start(t)
 
-	sid, err := t.handshake(ctx, tr)
+	sid, err := t.handshake(ctx, tr, agent.options)
 	if err != nil {
 		tr.close()
 		return nil, err

@@ -15,7 +15,8 @@
 // One JSON object per line on the agent's stdio (newline-delimited JSON-RPC
 // 2.0). Both directions may send requests:
 //
-//   - client → agent requests: initialize, session/new, session/prompt.
+//   - client → agent requests: initialize, session/new,
+//     session/set_config_option, session/prompt.
 //   - client → agent notifications: session/cancel.
 //   - agent → client notifications: session/update (streamed turn content).
 //   - agent → client requests: session/request_permission, fs/*, terminal/*.
@@ -67,8 +68,10 @@
 // settings-panel "ACP agents" tab. Each enabled agent surfaces as a model in
 // the picker under the ACP provider, keyed by its configured name. The command
 // is resolved on PATH lazily at the first turn, so listing/init never depend on
-// a given agent being installed. See config.go (schema + merge) and ops.go (the
-// listAgents/getConfig/setConfig ops the settings tab calls).
+// a given agent being installed. An entry's optional "options" map sets the
+// agent's session config options, such as its model, on every new session; an
+// option the agent rejects fails the turn. See config.go (schema + merge) and
+// ops.go (the listAgents/getConfig/setConfig ops the settings tab calls).
 //
 // # File map
 //

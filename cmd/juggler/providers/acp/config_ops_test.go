@@ -102,7 +102,7 @@ func TestResolveAgent(t *testing.T) {
 	project := isolatedConfig(t)
 	self := os.Args[0] // the test binary: guaranteed present + executable on PATH-with-slash
 	writeProjectConfig(t, project, map[string]AgentConfig{
-		"ok":       {Command: self, Args: []string{"-x"}, Env: map[string]string{"E": "1"}},
+		"ok":       {Command: self, Args: []string{"-x"}, Env: map[string]string{"E": "1"}, Options: map[string]string{"model": "m"}},
 		"off":      {Command: self, Enabled: boolp(false)},
 		"nocmd":    {Command: "   "},
 		"notfound": {Command: "definitely-not-a-real-binary-xyz"},
@@ -112,7 +112,7 @@ func TestResolveAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve ok: %v", err)
 	}
-	if ra.path == "" || len(ra.args) != 1 || ra.args[0] != "-x" || ra.env["E"] != "1" {
+	if ra.path == "" || len(ra.args) != 1 || ra.args[0] != "-x" || ra.env["E"] != "1" || ra.options["model"] != "m" {
 		t.Fatalf("resolved = %+v", ra)
 	}
 

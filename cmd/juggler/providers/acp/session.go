@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"juggler/internal/jlog"
 )
@@ -55,6 +57,14 @@ type newSessionResult struct {
 	SessionID string `json:"sessionId"`
 }
 
+// --- session/set_config_option ----------------------------------------------
+
+type setConfigOptionParams struct {
+	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId"`
+	Value     string `json:"value"`
+}
+
 // --- session/prompt ---------------------------------------------------------
 
 type promptParams struct {
@@ -78,10 +88,11 @@ type cancelParams struct {
 	SessionID string `json:"sessionId"`
 }
 
-// handshake runs initialize + session/new over a freshly-started transport and
-// returns the agent's session id. The client capabilities decline fs +
-// terminal (MVP self-contained agent).
-func (t *threadSession) handshake(ctx context.Context, tr *transport) (string, error) {
+// handshake runs initialize + session/new over a freshly-started transport,
+// sets the agent's configured options in id order, and returns the agent's
+// session id. The client capabilities decline fs + terminal (MVP
+// self-contained agent).
+func (t *threadSession) handshake(ctx context.Context, tr *transport, options map[string]string) (string, error) {
 	initRaw, err := tr.call(ctx, "initialize", initializeParams{
 		ProtocolVersion: acpProtocolVersion,
 		ClientCapabilities: clientCapabilities{
@@ -115,6 +126,16 @@ func (t *threadSession) handshake(ctx context.Context, tr *transport) (string, e
 	}
 	if ns.SessionID == "" {
 		return "", errors.New("acp session/new: empty sessionId")
+	}
+
+	for _, id := range slices.Sorted(maps.Keys(options)) {
+		if _, err := tr.call(ctx, "session/set_config_option", setConfigOptionParams{
+			SessionID: ns.SessionID,
+			ConfigID:  id,
+			Value:     options[id],
+		}); err != nil {
+			return "", fmt.Errorf("acp session/set_config_option %s=%q: %w", id, options[id], err)
+		}
 	}
 	return ns.SessionID, nil
 }

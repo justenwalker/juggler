@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -191,7 +192,7 @@ func TestHandshake(t *testing.T) {
 	sidCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		sid, err := thread.handshake(context.Background(), tr)
+		sid, err := thread.handshake(context.Background(), tr, nil)
 		sidCh <- sid
 		errCh <- err
 	}()
@@ -229,5 +230,89 @@ func TestHandshake(t *testing.T) {
 	}
 	if sid := <-sidCh; sid != "sess-42" {
 		t.Fatalf("sessionID = %q, want sess-42", sid)
+	}
+}
+
+// answerHandshake plays the agent through initialize + session/new, answering
+// the latter with sessionID.
+func answerHandshake(t *testing.T, fa *fakeAgentPipes, sessionID string) {
+	t.Helper()
+	initMsg := fa.readMsg(t)
+	if initMsg.Method != "initialize" {
+		t.Fatalf("first call = %q, want initialize", initMsg.Method)
+	}
+	fa.writeResult(t, initMsg.ID, initializeResult{ProtocolVersion: acpProtocolVersion})
+	newMsg := fa.readMsg(t)
+	if newMsg.Method != "session/new" {
+		t.Fatalf("second call = %q, want session/new", newMsg.Method)
+	}
+	fa.writeResult(t, newMsg.ID, newSessionResult{SessionID: sessionID})
+}
+
+func TestHandshakeSetsConfigOptions(t *testing.T) {
+	conv := newConversation(&Client{workingDir: "/tmp/work"}, "c1", defaultApprover{})
+	thread := conv.thread("")
+	tr, fa := startTransport(t, thread)
+	t.Cleanup(func() { _ = conv.Close() })
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := thread.handshake(context.Background(), tr, map[string]string{
+			"thought_level": "low",
+			"model":         "big-model",
+		})
+		errCh <- err
+	}()
+
+	answerHandshake(t, fa, "sess-42")
+
+	// Options go out in id order, each on the new session.
+	want := []setConfigOptionParams{
+		{SessionID: "sess-42", ConfigID: "model", Value: "big-model"},
+		{SessionID: "sess-42", ConfigID: "thought_level", Value: "low"},
+	}
+	for _, w := range want {
+		m := fa.readMsg(t)
+		if m.Method != "session/set_config_option" {
+			t.Fatalf("call = %q, want session/set_config_option", m.Method)
+		}
+		var got setConfigOptionParams
+		if err := json.Unmarshal(m.Params, &got); err != nil {
+			t.Fatalf("decode set_config_option params: %v", err)
+		}
+		if got != w {
+			t.Fatalf("set_config_option params = %+v, want %+v", got, w)
+		}
+		fa.writeResult(t, m.ID, map[string]any{"configOptions": []any{}})
+	}
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("handshake error: %v", err)
+	}
+}
+
+func TestHandshakeFailsOnRejectedConfigOption(t *testing.T) {
+	conv := newConversation(&Client{workingDir: "/tmp/work"}, "c1", defaultApprover{})
+	thread := conv.thread("")
+	tr, fa := startTransport(t, thread)
+	t.Cleanup(func() { _ = conv.Close() })
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := thread.handshake(context.Background(), tr, map[string]string{"model": "no-such-model"})
+		errCh <- err
+	}()
+
+	answerHandshake(t, fa, "sess-42")
+	m := fa.readMsg(t)
+	fa.writeLine(t, rpcMessage{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: -32602, Message: "Unknown model ID: no-such-model"}})
+
+	err := <-errCh
+	var re *rpcError
+	if !errors.As(err, &re) || re.Code != -32602 {
+		t.Fatalf("error = %v, want the agent's -32602", err)
+	}
+	if !strings.Contains(err.Error(), `model="no-such-model"`) || !strings.Contains(err.Error(), "Unknown model ID") {
+		t.Fatalf("error %q should name the option and carry the agent's message", err)
 	}
 }

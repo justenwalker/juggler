@@ -25,6 +25,9 @@ type AgentConfig struct {
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
+	// Options are session config options set on every new session, keyed by
+	// the option id the agent advertises, such as "model".
+	Options map[string]string `json:"options,omitempty"`
 	Enabled *bool             `json:"enabled,omitempty"` // default true when absent
 }
 
@@ -137,9 +140,10 @@ func coerceAgentConfig(entry any) (AgentConfig, error) {
 // resolvedAgent is a configured agent whose command has been located on PATH,
 // ready to spawn.
 type resolvedAgent struct {
-	path string
-	args []string
-	env  map[string]string
+	path    string
+	args    []string
+	env     map[string]string
+	options map[string]string
 }
 
 // resolveAgent looks up the named agent in the merged config and resolves its
@@ -165,7 +169,7 @@ func resolveAgent(projectRoot, name string) (resolvedAgent, error) {
 	if err != nil {
 		return resolvedAgent{}, fmt.Errorf("acp: agent %q command %q not found on PATH: %w", name, cmd, err)
 	}
-	return resolvedAgent{path: path, args: ac.Args, env: ac.Env}, nil
+	return resolvedAgent{path: path, args: ac.Args, env: ac.Env, options: ac.Options}, nil
 }
 
 // enabledAgentNames returns the sorted names of every enabled agent with a
