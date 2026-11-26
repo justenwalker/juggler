@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -64,8 +65,11 @@ type threadSession struct {
 // session bundles the live transport with its negotiated ACP session id so both
 // swap atomically on (re)spawn and teardown.
 type session struct {
-	rpc       *transport
-	sessionID string
+	rpc           *transport
+	sessionID     string
+	options       []configOption
+	defaultModel  string
+	defaultEffort map[string]string
 }
 
 // turnState carries the callback and accumulators for one in-flight Submit.
@@ -181,10 +185,14 @@ func (c *conversation) Submit(ctx context.Context, req provider.MessageRequest, 
 	if t == nil {
 		return nil, errConversationClosed
 	}
-	return t.submitTurn(ctx, promptText, callback)
+	model := c.client.requestedModel
+	if req.Model != "" {
+		_, model = splitModelID(req.Model)
+	}
+	return t.submitTurn(ctx, promptText, model, req.ThinkingLevel, callback)
 }
 
-func (t *threadSession) submitTurn(ctx context.Context, promptText string, callback provider.StructuredStreamCallback) (*provider.StreamResult, error) {
+func (t *threadSession) submitTurn(ctx context.Context, promptText, model, effort string, callback provider.StructuredStreamCallback) (*provider.StreamResult, error) {
 	select {
 	case <-t.submit:
 		defer func() { t.submit <- struct{}{} }()
@@ -194,6 +202,10 @@ func (t *threadSession) submitTurn(ctx context.Context, promptText string, callb
 
 	sess, err := t.ensureSession(ctx)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := sess.selectModel(ctx, model, effort); err != nil {
 		return nil, err
 	}
 
@@ -309,12 +321,23 @@ func (t *threadSession) ensureSession(ctx context.Context) (*session, error) {
 	tr := newTransport(proc.stdin, proc.stdout, proc.kill, proc.reap)
 	tr.start(t)
 
-	sid, err := t.handshake(ctx, tr, agent.options)
+	sid, result, err := configureSession(ctx, tr, c.client.workingDir, agent.options)
 	if err != nil {
 		tr.close()
 		return nil, err
 	}
-	s := &session{rpc: tr, sessionID: sid}
+	if rejected := result.Rejected; rejected != nil {
+		tr.close()
+		return nil, fmt.Errorf("acp session/set_config_option %s=%q: %s", rejected.ID, rejected.Value, rejected.Message)
+	}
+	defaultModel := findOption(result.Options, "model").CurrentValue
+	s := &session{
+		rpc:           tr,
+		sessionID:     sid,
+		options:       result.Options,
+		defaultModel:  defaultModel,
+		defaultEffort: map[string]string{defaultModel: findOption(result.Options, "thought_level").CurrentValue},
+	}
 	t.sess.Store(s)
 	return s, nil
 }

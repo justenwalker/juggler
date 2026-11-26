@@ -6,6 +6,7 @@ the current release). The project follows semantic versioning.
 
 ## [Unreleased]
 
+- ACP agents now discover models and reasoning levels for the conversation picker
 - Import Claude Code, Codex, Pi and OpenCode conversations on first launch.
 - Coloured window borders can be enabled to tell projects apart
 - Added a "Chat" strategy: web-searching conversations with their own identity that can't change the project

@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 
 	"juggler/internal/jlog"
 )
@@ -91,25 +89,20 @@ type cancelParams struct {
 	SessionID string `json:"sessionId"`
 }
 
-// handshake runs initialize + session/new over a freshly-started transport,
-// sets the agent's configured options in id order, and returns the agent's
-// session id. The client capabilities decline fs + terminal (MVP
-// self-contained agent).
-func (t *threadSession) handshake(ctx context.Context, tr *transport, options map[string]string) (string, error) {
-	ns, err := startSession(ctx, tr, t.conversation.client.workingDir)
+func setSessionOption(ctx context.Context, tr *transport, sessionID, id, value string) ([]configOption, error) {
+	raw, err := tr.call(ctx, "session/set_config_option", setConfigOptionParams{
+		SessionID: sessionID,
+		ConfigID:  id,
+		Value:     value,
+	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	for _, id := range slices.Sorted(maps.Keys(options)) {
-		if _, err := tr.call(ctx, "session/set_config_option", setConfigOptionParams{
-			SessionID: ns.SessionID,
-			ConfigID:  id,
-			Value:     options[id],
-		}); err != nil {
-			return "", fmt.Errorf("acp session/set_config_option %s=%q: %w", id, options[id], err)
-		}
+	var reply setConfigOptionResult
+	if json.Unmarshal(raw, &reply) != nil || len(reply.ConfigOptions) == 0 || string(reply.ConfigOptions) == "null" {
+		return nil, nil
 	}
-	return ns.SessionID, nil
+	return decodeConfigOptions(reply.ConfigOptions), nil
 }
 
 // startSession runs initialize + session/new with cwd as the session's working
@@ -150,4 +143,52 @@ func startSession(ctx context.Context, tr *transport, cwd string) (newSessionRes
 		return newSessionResult{}, errors.New("acp session/new: empty sessionId")
 	}
 	return ns, nil
+}
+
+// selectModel runs under the thread's submit gate, before sending the prompt.
+func (s *session) selectModel(ctx context.Context, model, effort string) error {
+	if model == "" {
+		model = s.defaultModel
+	}
+	modelOption := findOption(s.options, "model")
+	if model != "" && model != modelOption.CurrentValue {
+		if err := s.selectOption(ctx, modelOption, model); err != nil {
+			return err
+		}
+	}
+	level := findOption(s.options, "thought_level")
+	if level.ID == "" && effort == "" {
+		return nil
+	}
+	if s.defaultEffort == nil {
+		s.defaultEffort = make(map[string]string)
+	}
+	if _, known := s.defaultEffort[model]; !known {
+		s.defaultEffort[model] = level.CurrentValue
+	}
+	if effort == "" {
+		effort = s.defaultEffort[model]
+		if !level.offers(effort) {
+			return nil
+		}
+	}
+	if effort != "" && effort != level.CurrentValue {
+		return s.selectOption(ctx, level, effort)
+	}
+	return nil
+}
+
+func (s *session) selectOption(ctx context.Context, option configOption, value string) error {
+	if !option.offers(value) {
+		return fmt.Errorf("acp: agent no longer offers %q for %s", value, option.ID)
+	}
+	options, err := setSessionOption(ctx, s.rpc, s.sessionID, option.ID, value)
+	if err != nil {
+		return fmt.Errorf("acp session/set_config_option %s=%q: %w", option.ID, value, err)
+	}
+	if options == nil {
+		return fmt.Errorf("acp: agent omitted updated options after setting %s", option.ID)
+	}
+	s.options = options
+	return nil
 }

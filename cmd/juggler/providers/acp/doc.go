@@ -67,12 +67,16 @@
 // <project>/.juggler/acp.json, project overriding global), edited through the
 // settings-panel "ACP agents" tab. Each enabled agent surfaces as a model in
 // the picker under the ACP provider, keyed by its configured name. The command
-// is resolved on PATH lazily at the first turn, so listing/init never depend on
-// a given agent being installed. An entry's optional "options" map sets the
+// is resolved on PATH for discovery and again at the first turn. Agents remain
+// listed even when discovery fails. An entry's optional "options" map sets the
 // agent's session config options, such as its model, on every new session; an
 // option the agent rejects fails the turn. See config.go (schema + merge) and
 // ops.go (the listAgents/getConfig/setConfig/probeOptions ops the settings tab
-// calls).
+// calls). Model discovery opens a short-lived session without a prompt. The
+// picker uses the advertised models and effort levels, and the chosen values
+// are applied to the existing thread session before prompting. Automatic
+// discovery of a project entry requires a settings edit or explicit probe
+// for that entry’s launch configuration.
 //
 // # File map
 //

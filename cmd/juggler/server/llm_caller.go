@@ -13,6 +13,7 @@ import (
 
 	"juggler/cmd/juggler/core"
 	"juggler/cmd/juggler/osactivity"
+	"juggler/cmd/juggler/providers/acp"
 	"juggler/cmd/juggler/providers/provider"
 	"juggler/cmd/juggler/worker"
 	"juggler/internal/jlog"
@@ -291,12 +292,12 @@ func (s *Server) createLLMCaller() worker.LLMCallFunc {
 		}
 
 		// Open (or reuse) the per-conversation handle. The cache binds
-		// state to (convID, providerName, model, workspace); a mid-conversation
-		// model switch closes the old handle and opens a fresh one. The
-		// turn's ThreadID rides on the MessageRequest below — a stateful
-		// provider (claudecode) keys its per-thread session off it.
-		capabilities := s.resolveModelCapabilities(req.ModelConfig.Provider, req.ModelConfig.Model)
-		conv, err := s.conversationCache.GetOrOpen(ctx, req.ConversationID, req.ModelConfig.Provider, req.ModelConfig.Model, credential, capabilities, workspaceRoot)
+		// state to (convID, providerName, model, workspace). ACP uses the
+		// agent as its session identity and switches models between prompts.
+		// Stateful providers use the request's ThreadID for per-thread sessions.
+		sessionModel := acp.ConversationModel(req.ModelConfig.Provider, req.ModelConfig.Model)
+		capabilities := s.resolveModelCapabilities(req.ModelConfig.Provider, sessionModel)
+		conv, err := s.conversationCache.GetOrOpen(ctx, req.ConversationID, req.ModelConfig.Provider, sessionModel, credential, capabilities, workspaceRoot)
 		if err != nil {
 			return nil, fmt.Errorf("open conversation: %w", err)
 		}
@@ -312,6 +313,7 @@ func (s *Server) createLLMCaller() worker.LLMCallFunc {
 		}
 
 		mreq := provider.MessageRequest{
+			Model:          req.ModelConfig.Model,
 			Messages:       req.Messages,
 			SystemPrompt:   req.SystemPrompt,
 			Tools:          providerTools,

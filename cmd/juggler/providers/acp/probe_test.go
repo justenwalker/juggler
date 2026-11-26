@@ -244,7 +244,7 @@ func TestHandshakeIgnoresOddConfigOptions(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := thread.handshake(context.Background(), tr, nil)
+		_, _, err := configureSession(context.Background(), tr, thread.conversation.client.workingDir, nil)
 		errCh <- err
 	}()
 	answerProbeHandshake(t, fa, `{"sessionId": "s1", "configOptions": {"not": "a list"}}`)
@@ -262,5 +262,38 @@ func TestProbeOptionsOpRejectsMissingCommand(t *testing.T) {
 		if _, err := o.Execute(context.Background(), "probeOptions", params); err == nil {
 			t.Fatalf("probeOptions(%v) should error", params)
 		}
+	}
+}
+
+func TestSelectModelUsesUpdatedEffortOptions(t *testing.T) {
+	tr, fa := startTransport(t, nil)
+	s := &session{rpc: tr, sessionID: "s1", options: decodeConfigOptions(json.RawMessage(agyOptions)), defaultModel: "flash"}
+	out := make(chan error, 1)
+	go func() {
+		out <- s.selectModel(context.Background(), "opus", "max")
+	}()
+
+	model := fa.readMsg(t)
+	var params setConfigOptionParams
+	if err := json.Unmarshal(model.Params, &params); err != nil || model.Method != "session/set_config_option" ||
+		params != (setConfigOptionParams{SessionID: "s1", ConfigID: "model", Value: "opus"}) {
+		t.Fatalf("model change = %s %s", model.Method, model.Params)
+	}
+	fa.writeResult(t, model.ID, json.RawMessage(`{"configOptions": [
+		{"id":"model","currentValue":"opus","options":[{"value":"flash"},{"value":"opus"}]},
+		{"id":"effort","category":"thought_level","currentValue":"medium","options":[{"value":"medium"},{"value":"max"}]}
+	]}`))
+
+	effort := fa.readMsg(t)
+	if err := json.Unmarshal(effort.Params, &params); err != nil || effort.Method != "session/set_config_option" ||
+		params != (setConfigOptionParams{SessionID: "s1", ConfigID: "effort", Value: "max"}) {
+		t.Fatalf("effort change = %s %s", effort.Method, effort.Params)
+	}
+	fa.writeResult(t, effort.ID, json.RawMessage(`{"configOptions": [
+		{"id":"model","currentValue":"opus","options":[{"value":"flash"},{"value":"opus"}]},
+		{"id":"effort","category":"thought_level","currentValue":"max","options":[{"value":"medium"},{"value":"max"}]}
+	]}`))
+	if err := <-out; err != nil {
+		t.Fatal(err)
 	}
 }

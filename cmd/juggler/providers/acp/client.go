@@ -7,6 +7,7 @@ package acp
 import (
 	"context"
 	"os"
+	"sync"
 
 	"juggler/cmd/juggler/providers/provider"
 )
@@ -16,13 +17,13 @@ import (
 // used to locate the per-project acp.json — while the per-conversation state
 // (the live subprocess and session id) lives on each conversation handle
 // returned by OpenConversation. The concrete agent command is resolved lazily
-// from config when a turn first runs, so listing and initialization never
-// depend on a particular agent being present.
+// from config when listing models or when a turn first runs.
 type Client struct {
-	model       string // the selected agent's name (== its model id), "" when only listing
-	workingDir  string // where the agent spawns: the bound workspace, or the project
-	projectRoot string // the project: where acp.json is read from, wherever the agent runs
-	approver    Approver
+	model          string // the selected agent's name (== its model id), "" when only listing
+	requestedModel string
+	workingDir     string // where the agent spawns: the bound workspace, or the project
+	projectRoot    string // the project: where acp.json is read from, wherever the agent runs
+	approver       Approver
 }
 
 // NewClient is the provider initializer registered with the registry. It does
@@ -38,11 +39,13 @@ func NewClient(cfg provider.Config) (provider.Provider, error) {
 	if cfg.WorkspaceRoot != "" {
 		workingDir = cfg.WorkspaceRoot
 	}
+	agentName, requestedModel := splitModelID(cfg.Model)
 	return &Client{
-		model:       cfg.Model,
-		workingDir:  workingDir,
-		projectRoot: root,
-		approver:    defaultApprover{},
+		model:          agentName,
+		requestedModel: requestedModel,
+		workingDir:     workingDir,
+		projectRoot:    root,
+		approver:       defaultApprover{},
 	}, nil
 }
 
@@ -63,21 +66,31 @@ func projectDir(cfgProjectPath string) string {
 // Name returns the provider's registry name.
 func (c *Client) Name() string { return providerName }
 
-// ListModelsWithInfo returns one model per enabled agent in the merged
-// acp.json (global + per-project), each identified by its configured name. ACP
-// agents advertise "modes" rather than an OpenAI-style model list; enumerating
-// a live agent's modes would require spawning it, which listing must not do, so
-// one model per configured agent is the surface. Context window is unknown
-// (0 → the UI shows nothing rather than a guess).
-func (c *Client) ListModelsWithInfo(_ context.Context) ([]provider.ModelInfo, error) {
-	names := enabledAgentNames(c.projectRoot)
-	models := make([]provider.ModelInfo, 0, len(names))
-	for _, name := range names {
-		models = append(models, provider.ModelInfo{
-			ID:          name,
-			DisplayName: name,
-			FromAPI:     false,
+// ListModelsWithInfo discovers session options without submitting a prompt.
+func (c *Client) ListModelsWithInfo(ctx context.Context) ([]provider.ModelInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	merged, projectAgents, err := loadScopedConfig(c.projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	names := enabledNames(merged)
+	results := make([][]provider.ModelInfo, len(names))
+	var agents sync.WaitGroup
+	for i, name := range names {
+		agent := merged[name]
+		if _, project := projectAgents[name]; project && !discoveryApproved(c.projectRoot, agent) {
+			results[i] = []provider.ModelInfo{{ID: name, DisplayName: name}}
+			continue
+		}
+		agents.Go(func() {
+			results[i] = c.discoverModels(ctx, name, agent)
 		})
+	}
+	agents.Wait()
+	var models []provider.ModelInfo
+	for _, result := range results {
+		models = append(models, result...)
 	}
 	return models, nil
 }

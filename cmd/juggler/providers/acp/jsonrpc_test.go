@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 )
@@ -192,7 +191,7 @@ func TestHandshake(t *testing.T) {
 	sidCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		sid, err := thread.handshake(context.Background(), tr, nil)
+		sid, _, err := configureSession(context.Background(), tr, thread.conversation.client.workingDir, nil)
 		sidCh <- sid
 		errCh <- err
 	}()
@@ -257,7 +256,7 @@ func TestHandshakeSetsConfigOptions(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := thread.handshake(context.Background(), tr, map[string]string{
+		_, _, err := configureSession(context.Background(), tr, thread.conversation.client.workingDir, map[string]string{
 			"thought_level": "low",
 			"model":         "big-model",
 		})
@@ -297,22 +296,18 @@ func TestHandshakeFailsOnRejectedConfigOption(t *testing.T) {
 	tr, fa := startTransport(t, thread)
 	t.Cleanup(func() { _ = conv.Close() })
 
-	errCh := make(chan error, 1)
+	out := make(chan probeOutcome, 1)
 	go func() {
-		_, err := thread.handshake(context.Background(), tr, map[string]string{"model": "no-such-model"})
-		errCh <- err
+		_, result, err := configureSession(context.Background(), tr, thread.conversation.client.workingDir, map[string]string{"model": "no-such-model"})
+		out <- probeOutcome{result, err}
 	}()
 
 	answerHandshake(t, fa, "sess-42")
 	m := fa.readMsg(t)
 	fa.writeLine(t, rpcMessage{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: -32602, Message: "Unknown model ID: no-such-model"}})
 
-	err := <-errCh
-	var re *rpcError
-	if !errors.As(err, &re) || re.Code != -32602 {
-		t.Fatalf("error = %v, want the agent's -32602", err)
-	}
-	if !strings.Contains(err.Error(), `model="no-such-model"`) || !strings.Contains(err.Error(), "Unknown model ID") {
-		t.Fatalf("error %q should name the option and carry the agent's message", err)
+	result := <-out
+	if result.err != nil || result.res.Rejected == nil || result.res.Rejected.Value != "no-such-model" || result.res.Rejected.Message != "Unknown model ID: no-such-model" {
+		t.Fatalf("unexpected rejection: %+v", result)
 	}
 }

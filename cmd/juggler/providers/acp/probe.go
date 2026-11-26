@@ -22,6 +22,7 @@ const probeTimeout = 20 * time.Second
 // configOption is one session config option an agent offers.
 type configOption struct {
 	ID           string              `json:"id"`
+	Category     string              `json:"category,omitempty"`
 	Name         string              `json:"name,omitempty"`
 	CurrentValue string              `json:"currentValue,omitempty"`
 	Options      []configOptionValue `json:"options"`
@@ -31,6 +32,12 @@ type configOption struct {
 type configOptionValue struct {
 	Value string `json:"value"`
 	Name  string `json:"name,omitempty"`
+}
+
+func (o configOption) offers(value string) bool {
+	return slices.ContainsFunc(o.Options, func(choice configOptionValue) bool {
+		return choice.Value == value
+	})
 }
 
 // rejectedOption is an option the agent refused, with the agent's own message.
@@ -44,8 +51,9 @@ type rejectedOption struct {
 // it stood after the last option it accepted; Rejected is set when it refused
 // one, and no option after it was sent.
 type probeResult struct {
-	Options  []configOption  `json:"options"`
-	Rejected *rejectedOption `json:"rejected,omitempty"`
+	Options       []configOption  `json:"options"`
+	Rejected      *rejectedOption `json:"rejected,omitempty"`
+	RefreshPicker bool            `json:"refreshPicker,omitempty"`
 }
 
 // setConfigOptionResult is the reply to session/set_config_option.
@@ -88,39 +96,52 @@ func (o *operations) probeOptions(ctx context.Context, params map[string]any) (a
 	if err != nil {
 		return nil, err
 	}
+	if res.Rejected == nil {
+		res.RefreshPicker, err = approveProbedAgent(o.scope.Root(), ac)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return res, nil
 }
 
 // probeAgent runs the probe over a started transport and always closes it.
-// Options are set in id order, as the turn path sets them. An option the agent
+// The model is set before dependent options. An option the agent
 // rejects ends the probe with a result, not an error.
 func probeAgent(ctx context.Context, tr *transport, cwd string, options map[string]string) (probeResult, error) {
 	defer tr.close()
+	_, res, err := configureSession(ctx, tr, cwd, options)
+	return res, err
+}
+
+func configureSession(ctx context.Context, tr *transport, cwd string, options map[string]string) (string, probeResult, error) {
 	ns, err := startSession(ctx, tr, cwd)
 	if err != nil {
-		return probeResult{}, err
+		return "", probeResult{}, err
 	}
 	res := probeResult{Options: decodeConfigOptions(ns.ConfigOptions)}
-	for _, id := range slices.Sorted(maps.Keys(options)) {
-		raw, err := tr.call(ctx, "session/set_config_option", setConfigOptionParams{
-			SessionID: ns.SessionID,
-			ConfigID:  id,
-			Value:     options[id],
-		})
+	ids := slices.Sorted(maps.Keys(options))
+	if model := findOption(res.Options, "model"); model.ID != "" {
+		if index := slices.Index(ids, model.ID); index > 0 {
+			copy(ids[1:index+1], ids[:index])
+			ids[0] = model.ID
+		}
+	}
+	for _, id := range ids {
+		updated, err := setSessionOption(ctx, tr, ns.SessionID, id, options[id])
 		var re *rpcError
 		if errors.As(err, &re) {
 			res.Rejected = &rejectedOption{ID: id, Value: options[id], Message: re.Message}
-			return res, nil
+			return ns.SessionID, res, nil
 		}
 		if err != nil {
-			return probeResult{}, fmt.Errorf("acp session/set_config_option %s=%q: %w", id, options[id], err)
+			return "", probeResult{}, fmt.Errorf("acp session/set_config_option %s=%q: %w", id, options[id], err)
 		}
-		var reply setConfigOptionResult
-		if json.Unmarshal(raw, &reply) == nil && len(reply.ConfigOptions) > 0 && string(reply.ConfigOptions) != "null" {
-			res.Options = decodeConfigOptions(reply.ConfigOptions)
+		if updated != nil {
+			res.Options = updated
 		}
 	}
-	return res, nil
+	return ns.SessionID, res, nil
 }
 
 // decodeConfigOptions reads an agent's configOptions list leniently: an absent
@@ -133,17 +154,32 @@ func decodeConfigOptions(raw json.RawMessage) []configOption {
 		return out
 	}
 	for _, item := range items {
-		var opt configOption
-		if json.Unmarshal(item, &opt) != nil || opt.ID == "" {
+		var wire struct {
+			configOption
+			Type    string            `json:"type"`
+			Options []json.RawMessage `json:"options"`
+		}
+		if json.Unmarshal(item, &wire) != nil || wire.ID == "" || (wire.Type != "" && wire.Type != "select") {
 			continue
 		}
-		values := []configOptionValue{}
-		for _, v := range opt.Options {
-			if v.Value != "" {
-				values = append(values, v)
+		opt := wire.configOption
+		opt.Options = []configOptionValue{}
+		for _, raw := range wire.Options {
+			var value configOptionValue
+			var group struct {
+				Options []configOptionValue `json:"options"`
+			}
+			switch {
+			case json.Unmarshal(raw, &value) == nil && value.Value != "":
+				opt.Options = append(opt.Options, value)
+			case json.Unmarshal(raw, &group) == nil:
+				for _, value := range group.Options {
+					if value.Value != "" {
+						opt.Options = append(opt.Options, value)
+					}
+				}
 			}
 		}
-		opt.Options = values
 		out = append(out, opt)
 	}
 	return out
